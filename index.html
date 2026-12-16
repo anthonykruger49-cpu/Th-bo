@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Th$Bo</title>
+<style>
+:root{--bg:#0b0f17;--card:#141b27;--line:#222c3d;--txt:#e6edf6;--mut:#8a97ab;--up:#22c55e;--dn:#ef4444;--acc:#f59e0b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px -apple-system,Roboto,sans-serif;padding:12px 12px 40px}
+h1{font-size:22px;margin:4px 0 10px;letter-spacing:.5px}h1 span{color:var(--acc)}
+.row{display:flex;gap:8px;margin-bottom:8px}
+input{flex:1;background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:12px;font-size:16px;text-transform:uppercase}
+button{background:var(--acc);border:0;color:#111;font-weight:700;border-radius:10px;padding:12px 16px;font-size:14px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:6px}
+.chip{flex:none;background:var(--card);border:1px solid var(--line);color:var(--txt);font-weight:500;padding:7px 12px;border-radius:16px;font-size:13px}
+.chip.on{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
+.px{font-size:30px;font-weight:700}.sub{color:var(--mut);font-size:12px}
+.up{color:var(--up)}.dn{color:var(--dn)}
+canvas{width:100%;display:block}
+#chart{height:300px}#rsi{height:90px;margin-top:6px}
+.badge{display:inline-block;padding:8px 18px;border-radius:12px;font-size:22px;font-weight:800;color:#fff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.kv{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px}
+.kv b{display:block;font-size:15px;margin-top:2px}
+ul{padding-left:18px;margin:8px 0 0}li{margin:4px 0}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%}
+.legend{font-size:11px;color:var(--mut);margin-top:4px}.legend b{font-weight:700}
+.warn{color:var(--mut);font-size:11px;margin-top:14px;line-height:1.5}
+#status{color:var(--mut);font-size:12px;margin:4px 0}
+label{color:var(--mut);font-size:12px;display:flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<h1>Th<span>$</span>Bo <span style="font-size:12px;color:var(--mut)">market analyzer</span></h1>
+
+<div class="row">
+  <input id="sym" placeholder="Symbol e.g. AAPL, BTC-USD" value="AAPL" autocapitalize="characters" autocomplete="off">
+  <button id="go">Analyze</button>
+</div>
+<div class="chips" id="watch"></div>
+<div class="chips" id="tf"></div>
+<div class="row" style="justify-content:space-between;align-items:center">
+  <label><input type="checkbox" id="live" checked style="flex:none;width:auto"> Live refresh (30s)</label>
+  <button class="chip" id="addw" style="padding:6px 12px">+ Watchlist</button>
+</div>
+<div id="status">Loading…</div>
+
+<div id="out" style="display:none">
+  <div class="card">
+    <div class="sub" id="name"></div>
+    <div><span class="px" id="price"></span> <span id="chg"></span></div>
+    <canvas id="chart"></canvas>
+    <div class="legend"><b style="color:#f59e0b">— SMA20</b> &nbsp; <b style="color:#60a5fa">— SMA50</b> &nbsp; <b style="color:#8a97ab">-- Bollinger</b></div>
+    <canvas id="rsi"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="sub">Th$Bo recommendation</div>
+    <div style="margin-top:8px"><span class="badge" id="act"></span> <span class="sub" id="conf"></span></div>
+    <div class="bar"><i id="confbar"></i></div>
+    <div class="grid" id="levels"></div>
+    <ul id="why"></ul>
+  </div>
+</div>
+
+<div class="warn">Th$Bo produces automated technical-analysis signals from delayed/public market data (Yahoo Finance). It is not financial advice and does not guarantee results. Markets carry risk of loss — do your own research.</div>
+
+<script>
+const $=id=>document.getElementById(id);
+/* ---------- native bridge ---------- */
+const cbs={};let cbn=0;
+window.__cb=(id,b64)=>{const f=cbs[id];delete cbs[id];if(!f)return;
+  try{f(JSON.parse(decodeURIComponent(escape(atob(b64)))))}catch(e){f({error:'Could not parse response'})}};
+function http(url){return new Promise(res=>{
+  if(window.Android){const id='c'+(++cbn);cbs[id]=res;window.Android.get(url,id)}
+  else fetch(url).then(r=>r.json()).then(res).catch(e=>res({error:String(e)}))})}
+
+/* ---------- state ---------- */
+const TFS=[['1D','1d','5m'],['5D','5d','15m'],['1M','1mo','60m'],['6M','6mo','1d'],['1Y','1y','1d'],['5Y','5y','1wk']];
+let tf=3, bars=[], meta={}, timer=null, ind=null;
+let wl=[];try{wl=JSON.parse(localStorage.getItem('thbo_wl')||'null')}catch(e){}
+if(!Array.isArray(wl)||!wl.length)wl=['AAPL','TSLA','NVDA','MSFT','BTC-USD','EURUSD=X','^GSPC'];
+function saveWL(){try{localStorage.setItem('thbo_wl',JSON.stringify(wl))}catch(e){}}
+
+/* ---------- indicators ---------- */
+function sma(a,n){const o=Array(a.length).fill(null);let s=0;
+  for(let i=0;i<a.length;i++){s+=a[i];if(i>=n)s-=a[i-n];if(i>=n-1)o[i]=s/n}return o}
+function ema(a,n){const o=Array(a.length).fill(null);if(a.length<n)return o;
+  const k=2/(n+1);let p=a.slice(0,n).reduce((x,y)=>x+y,0)/n;o[n-1]=p;
+  for(let i=n;i<a.length;i++){p=a[i]*k+p*(1-k);o[i]=p}return o}
+function rsi(a,n=14){const o=Array(a.length).fill(null);if(a.length<=n)return o;
+  let g=0,l=0;for(let i=1;i<=n;i++){const d=a[i]-a[i-1];if(d>=0)g+=d;else l-=d}
+  g/=n;l/=n;o[n]=l===0?100:100-100/(1+g/l);
+  for(let i=n+1;i<a.length;i++){const d=a[i]-a[i-1];
+    g=(g*(n-1)+(d>0?d:0))/n;l=(l*(n-1)+(d<0?-d:0))/n;o[i]=l===0?100:100-100/(1+g/l)}return o}
+function macd(a){const e12=ema(a,12),e26=ema(a,26);
+  const m=a.map((_,i)=>e12[i]!=null&&e26[i]!=null?e12[i]-e26[i]:null);
+  const start=m.findIndex(x=>x!=null);const sig=Array(a.length).fill(null);
+  if(start>=0){const e=ema(m.slice(start),9);e.forEach((v,i)=>sig[i+start]=v)}
+  const h=m.map((v,i)=>v!=null&&sig[i]!=null?v-sig[i]:null);return{m,sig,h}}
+function boll(a,n=20,k=2){const mid=sma(a,n),up=[],lo=[];
+  for(let i=0;i<a.length;i++){if(mid[i]==null){up.push(null);lo.push(null);continue}
+    let v=0;for(let j=i-n+1;j<=i;j++)v+=(a[j]-mid[i])**2;const sd=Math.sqrt(v/n);
+    up.push(mid[i]+k*sd);lo.push(mid[i]-k*sd)}return{mid,up,lo}}
+function atr(b,n=14){if(b.length<=n)return null;let t=[];
+  for(let i=1;i<b.length;i++)t.push(Math.max(b[i].h-b[i].l,Math.abs(b[i].h-b[i-1].c),Math.abs(b[i].l-b[i-1].c)));
+  let p=t.slice(0,n).reduce((x,y)=>x+y,0)/n;for(let i=n;i<t.length;i++)p=(p*(n-1)+t[i])/n;return p}
+
+/* ---------- recommendation engine ---------- */
+function analyze(){
+  const c=bars.map(b=>b.c),i=c.length-1,px=c[i];
+  const s20=sma(c,20),s50=sma(c,50),r=rsi(c),M=macd(c),B=boll(c),A=atr(bars);
+  ind={s20,s50,r,M,B};
+  let sc=0;const why=[];
+  const add=(v,t)=>{sc+=v;why.push([v,t])};
+  if(s20[i]!=null&&s50[i]!=null){
+    if(px>s20[i]&&s20[i]>s50[i])add(2,'Uptrend: price above SMA20, SMA20 above SMA50');
+    else if(px<s20[i]&&s20[i]<s50[i])add(-2,'Downtrend: price below SMA20, SMA20 below SMA50');
+    else if(px>s50[i])add(.5,'Price holding above SMA50 (mixed short-term trend)');
+    else add(-.5,'Price below SMA50 (mixed short-term trend)');
+    const p20=s20[i-1],p50=s50[i-1];
+    if(p20!=null&&p50!=null){if(p20<=p50&&s20[i]>s50[i])add(1.5,'Golden cross: SMA20 just crossed above SMA50');
+      if(p20>=p50&&s20[i]<s50[i])add(-1.5,'Death cross: SMA20 just crossed below SMA50')}
+  }else why.push([0,'Not enough history for SMA50 — try a longer timeframe']);
+  const R=r[i];
+  if(R!=null){
+    if(R<30)add(2,`RSI ${R.toFixed(1)} — oversold, bounce potential`);
+    else if(R<45)add(.5,`RSI ${R.toFixed(1)} — leaning weak but not extreme`);
+    else if(R>70)add(-2,`RSI ${R.toFixed(1)} — overbought, pullback risk`);
+    else if(R>55)add(.5,`RSI ${R.toFixed(1)} — healthy bullish momentum`);
+    else why.push([0,`RSI ${R.toFixed(1)} — neutral`]);
+  }
+  if(M.h[i]!=null){
+    const up=M.m[i]>M.sig[i];const rising=M.h[i-1]!=null&&M.h[i]>M.h[i-1];
+    add(up?1:-1,up?'MACD above signal line (bullish)':'MACD below signal line (bearish)');
+    add(rising?.5:-.5,rising?'MACD histogram strengthening':'MACD histogram weakening');
+  }
+  if(B.up[i]!=null){
+    if(px>B.up[i])add(-1,'Price above upper Bollinger band — stretched');
+    else if(px<B.lo[i])add(1,'Price below lower Bollinger band — stretched downside');
+  }
+  if(c.length>11){const roc=(px/c[i-10]-1)*100;
+    add(roc>0?.5:-.5,`10-bar momentum ${roc>=0?'+':''}${roc.toFixed(2)}%`)}
+  const vols=bars.map(b=>b.v||0);const va=sma(vols,20)[i];
+  if(va&&vols[i]>1.5*va)why.push([0,'Volume is 1.5× above average — move has conviction']);
+  let act='HOLD',col='#64748b';
+  if(sc>=3.5){act='STRONG BUY';col='#16a34a'}else if(sc>=1.5){act='BUY';col='#22c55e'}
+  else if(sc<=-3.5){act='STRONG SELL';col='#b91c1c'}else if(sc<=-1.5){act='SELL';col='#ef4444'}
+  const conf=Math.min(95,Math.round(Math.abs(sc)/8*100)+(act==='HOLD'?0:20));
+  const look=bars.slice(-20);const sup=Math.min(...look.map(b=>b.l)),res=Math.max(...look.map(b=>b.h));
+  const long=sc>=0;let stop=null,tgt=null;
+  if(A){stop=long?px-2*A:px+2*A;tgt=long?px+3*A:px-3*A}
+  return{sc,act,col,conf,why,sup,res,stop,tgt,A,px,long}}
+
+/* ---------- rendering ---------- */
+const fmt=v=>v==null?'—':(Math.abs(v)>=1000?v.toLocaleString(undefined,{maximumFractionDigits:2}):v.toFixed(Math.abs(v)<10?4:2));
+function render(){
+  const a=analyze();
+  $('out').style.display='block';
+  $('name').textContent=(meta.longName||meta.shortName||meta.symbol)+' · '+meta.symbol+' · '+(meta.exchangeName||'')+' · '+(meta.currency||'');
+  const px=meta.regularMarketPrice??a.px,prev=meta.chartPreviousClose??meta.previousClose??bars[0].c;
+  const ch=px-prev,pc=ch/prev*100;
+  $('price').textContent=fmt(px);
+  $('chg').innerHTML=`<span class="${ch>=0?'up':'dn'}">${ch>=0?'▲':'▼'} ${fmt(Math.abs(ch))} (${pc.toFixed(2)}%)</span>`;
+  const act=$('act');act.textContent=a.act;act.style.background=a.col;
+  $('conf').textContent=`Signal score ${a.sc.toFixed(1)} · confidence ${a.conf}%`;
+  $('confbar').style.width=a.conf+'%';$('confbar').style.background=a.col;
+  const lv=[['Support (20 bars)',a.sup],['Resistance (20 bars)',a.res]];
+  if(a.stop!=null){lv.push([a.long?'Suggested stop-loss':'Stop (short)',a.stop]);lv.push(['Target (1.5:1 R/R)',a.tgt])}
+  $('levels').innerHTML=lv.map(([k,v])=>`<div class="kv"><span class="sub">${k}</span><b>${fmt(v)}</b></div>`).join('');
+  $('why').innerHTML=a.why.map(([v,t])=>`<li><b class="${v>0?'up':v<0?'dn':''}">${v>0?'+':v<0?'−':'•'}</b> ${t}</li>`).join('');
+  drawChart();drawRSI();
+}
+function setup(c){const d=devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
+  c.width=W*d;c.height=H*d;const g=c.getContext('2d');g.scale(d,d);return{g,W,H}}
+function drawChart(){
+  const{g,W,H}=setup($('chart'));g.clearRect(0,0,W,H);
+  const N=Math.min(bars.length,90),off=bars.length-N,vis=bars.slice(off);
+  const padR=52,padB=16,plotW=W-padR,plotH=H-padB;
+  let hi=-1e18,lo=1e18;
+  vis.forEach((b,k)=>{hi=Math.max(hi,b.h);lo=Math.min(lo,b.l);const u=ind.B.up[off+k],l=ind.B.lo[off+k];
+    if(u!=null){hi=Math.max(hi,u);lo=Math.min(lo,l)}});
+  const pad=(hi-lo)*.05||1;hi+=pad;lo-=pad;
+  const Y=v=>plotH-(v-lo)/(hi-lo)*plotH,step=plotW/N,X=k=>k*step+step/2;
+  g.font='10px sans-serif';g.fillStyle='#8a97ab';g.strokeStyle='#222c3d';g.lineWidth=1;
+  for(let k=0;k<=4;k++){const v=lo+(hi-lo)*k/4,y=Y(v);g.beginPath();g.moveTo(0,y);g.lineTo(plotW,y);g.stroke();g.fillText(fmt(v),plotW+4,y+3)}
+  const vmax=Math.max(...vis.map(b=>b.v||0))||1;
+  vis.forEach((b,k)=>{g.fillStyle=b.c>=b.o?'rgba(34,197,94,.18)':'rgba(239,68,68,.18)';
+    const vh=(b.v||0)/vmax*plotH*.2;g.fillRect(X(k)-step*.3,plotH-vh,step*.6,vh)});
+  const line=(arr,col,dash)=>{g.beginPath();g.strokeStyle=col;g.lineWidth=1.3;g.setLineDash(dash||[]);let st=false;
+    for(let k=0;k<N;k++){const v=arr[off+k];if(v==null)continue;const x=X(k),y=Y(v);if(!st){g.moveTo(x,y);st=true}else g.lineTo(x,y)}
+    g.stroke();g.setLineDash([])};
+  line(ind.B.up,'#8a97ab',[3,3]);line(ind.B.lo,'#8a97ab',[3,3]);
+  vis.forEach((b,k)=>{const col=b.c>=b.o?'#22c55e':'#ef4444',x=X(k);g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
+    g.beginPath();g.moveTo(x,Y(b.h));g.lineTo(x,Y(b.l));g.stroke();
+    const t=Y(Math.max(b.o,b.c)),h=Math.max(1,Math.abs(Y(b.o)-Y(b.c)));g.fillRect(x-step*.3,t,step*.6,h)});
+  line(ind.s20,'#f59e0b');line(ind.s50,'#60a5fa');
+  const last=vis[vis.length-1].c,ly=Y(last);g.setLineDash([2,2]);g.strokeStyle='#e6edf6';g.beginPath();g.moveTo(0,ly);g.lineTo(plotW,ly);g.stroke();g.setLineDash([]);
+  g.fillStyle='#e6edf6';g.fillRect(plotW,ly-8,padR,16);g.fillStyle='#0b0f17';g.fillText(fmt(last),plotW+3,ly+3);
+  g.fillStyle='#8a97ab';const dl=t=>new Date(t*1000).toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  g.fillText(dl(vis[0].t),0,H-3);g.fillText(dl(vis[vis.length-1].t),plotW-40,H-3)}
+function drawRSI(){
+  const{g,W,H}=setup($('rsi'));g.clearRect(0,0,W,H);
+  const N=Math.min(bars.length,90),off=bars.length-N,padR=52,plotW=W-padR,step=plotW/N,Y=v=>H-v/100*H;
+  g.fillStyle='rgba(239,68,68,.08)';g.fillRect(0,Y(100),plotW,Y(70)-Y(100));
+  g.fillStyle='rgba(34,197,94,.08)';g.fillRect(0,Y(30),plotW,Y(0)-Y(30));
+  g.strokeStyle='#222c3d';[30,70].forEach(v=>{g.beginPath();g.moveTo(0,Y(v));g.lineTo(plotW,Y(v));g.stroke()});
+  g.fillStyle='#8a97ab';g.font='10px sans-serif';g.fillText('RSI 14',4,11);g.fillText('70',plotW+4,Y(70)+3);g.fillText('30',plotW+4,Y(30)+3);
+  g.beginPath();g.strokeStyle='#c084fc';g.lineWidth=1.5;let st=false;
+  for(let k=0;k<N;k++){const v=ind.r[off+k];if(v==null)continue;const x=k*step+step/2;if(!st){g.moveTo(x,Y(v));st=true}else g.lineTo(x,Y(v))}g.stroke()}
+
+/* ---------- data loading ---------- */
+async function load(){
+  const sym=$('sym').value.trim().toUpperCase();if(!sym)return;
+  const[,range,interval]=TFS[tf];
+  $('status').textContent='Fetching live data for '+sym+'…';
+  const url=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}&includePrePost=false`;
+  const d=await http(url);
+  if(d.error||!d.chart||!d.chart.result||!d.chart.result[0]){
+    const msg=d.error||(d.chart&&d.chart.error&&d.chart.error.description)||'No data';
+    $('status').textContent='Error: '+msg;return}
+  const r=d.chart.result[0],q=r.indicators.quote[0],ts=r.timestamp||[];
+  const nb=[];
+  for(let i=0;i<ts.length;i++){if(q.close[i]==null||q.open[i]==null||q.high[i]==null||q.low[i]==null)continue;
+    nb.push({t:ts[i],o:q.open[i],h:q.high[i],l:q.low[i],c:q.close[i],v:q.volume?q.volume[i]:0})}
+  if(nb.length<30){$('status').textContent='Not enough data points for analysis ('+nb.length+'). Try a longer timeframe.';return}
+  bars=nb;meta=r.meta;render();
+  $('status').textContent='Updated '+new Date().toLocaleTimeString()+' · '+nb.length+' bars · '+TFS[tf][0];
+  [...document.querySelectorAll('#watch .chip')].forEach(c=>c.classList.toggle('on',c.dataset.s===sym))}
+function schedule(){clearInterval(timer);if($('live').checked)timer=setInterval(load,30000)}
+function buildChips(){
+  $('tf').innerHTML=TFS.map((t,i)=>`<button class="chip ${i===tf?'on':''}" data-i="${i}">${t[0]}</button>`).join('');
+  $('watch').innerHTML=wl.map(s=>`<button class="chip" data-s="${s}">${s}</button>`).join('')}
+$('tf').onclick=e=>{const i=e.target.dataset.i;if(i==null)return;tf=+i;buildChips();load()};
+$('watch').onclick=e=>{const s=e.target.dataset.s;if(!s)return;$('sym').value=s;load()};
+$('watch').oncontextmenu=e=>{e.preventDefault()};
+let pressT;$('watch').addEventListener('touchstart',e=>{const s=e.target.dataset&&e.target.dataset.s;if(!s)return;
+  pressT=setTimeout(()=>{wl=wl.filter(x=>x!==s);saveWL();buildChips();$('status').textContent='Removed '+s+' from watchlist'},900)});
+$('watch').addEventListener('touchend',()=>clearTimeout(pressT));
+$('watch').addEventListener('touchmove',()=>clearTimeout(pressT));
+$('go').onclick=load;$('sym').addEventListener('keydown',e=>{if(e.key==='Enter')load()});
+$('live').onchange=schedule;
+$('addw').onclick=()=>{const s=$('sym').value.trim().toUpperCase();if(s&&!wl.includes(s)){wl.push(s);saveWL();buildChips()}};
+window.addEventListener('resize',()=>{if(bars.length)render()});
+buildChips();schedule();load();
+</script>
+</body>
+</html>
